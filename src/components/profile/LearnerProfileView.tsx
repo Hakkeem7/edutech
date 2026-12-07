@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   UploadCloud,
   FileText,
@@ -15,6 +15,12 @@ import {
   ExternalLink,
   Loader2,
   Info,
+  ClipboardCopy,
+  FileType,
+  FileCheck,
+  Award,
+  FolderGit2,
+  Check,
 } from 'lucide-react';
 import { useLearner } from '../../context/LearnerContext';
 import { api } from '../../services/api';
@@ -22,6 +28,8 @@ import { SkillItem, SkillLevel } from '../../types';
 
 export const LearnerProfileView: React.FC = () => {
   const { profile, updateProfile, targetRoles, activeTargetRole, setActiveTargetRole } = useLearner();
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Local form state
   const [formData, setFormData] = useState({
@@ -41,7 +49,25 @@ export const LearnerProfileView: React.FC = () => {
   const [certsList, setCertsList] = useState(profile.certifications);
   const [expList, setExpList] = useState(profile.workExperience);
 
+  // Quick add states for projects and certifications
+  const [showAddProject, setShowAddProject] = useState(false);
+  const [newProjectTitle, setNewProjectTitle] = useState('');
+  const [newProjectDesc, setNewProjectDesc] = useState('');
+  const [newProjectTech, setNewProjectTech] = useState('');
+  const [projectError, setProjectError] = useState<string | null>(null);
+
+  const [showAddCert, setShowAddCert] = useState(false);
+  const [newCertName, setNewCertName] = useState('');
+  const [newCertIssuer, setNewCertIssuer] = useState('');
+  const [newCertYear, setNewCertYear] = useState(new Date().getFullYear().toString());
+  const [certError, setCertError] = useState<string | null>(null);
+
   // Resume upload & parsing state
+  const [resumeMode, setResumeMode] = useState<'upload' | 'paste'>('upload');
+  const [pastedResumeText, setPastedResumeText] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
+  const [uploadedFileName, setUploadedFileName] = useState(profile.resumeMetadata?.fileName || '');
+  const [uploadProgressText, setUploadProgressText] = useState('Extracting text & parsing skills...');
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [extractedModalOpen, setExtractedModalOpen] = useState(false);
@@ -90,6 +116,71 @@ export const LearnerProfileView: React.FC = () => {
     setSkillsList((prev) => prev.filter((s) => s.id !== id));
   };
 
+  const handleAddProject = () => {
+    if (!newProjectTitle.trim()) {
+      setProjectError('Please enter a project title');
+      return;
+    }
+    const norm = newProjectTitle.trim().toLowerCase();
+    if (projectsList.some((p) => p.title.trim().toLowerCase() === norm)) {
+      setProjectError('A project with this title already exists.');
+      return;
+    }
+    const techArr = newProjectTech.split(',').map((t) => t.trim()).filter(Boolean);
+    const newProj = {
+      id: `proj-${Date.now()}`,
+      title: newProjectTitle.trim(),
+      description: newProjectDesc.trim() || 'Technical project contribution.',
+      technologies: techArr.length > 0 ? techArr : ['Python', 'SQL'],
+    };
+    const updated = [newProj, ...projectsList];
+    setProjectsList(updated);
+    updateProfile({ projects: updated });
+    setNewProjectTitle('');
+    setNewProjectDesc('');
+    setNewProjectTech('');
+    setProjectError(null);
+    setShowAddProject(false);
+  };
+
+  const handleRemoveProject = (id: string) => {
+    const updated = projectsList.filter((p) => p.id !== id);
+    setProjectsList(updated);
+    updateProfile({ projects: updated });
+  };
+
+  const handleAddCert = () => {
+    if (!newCertName.trim()) {
+      setCertError('Please enter a certification name');
+      return;
+    }
+    const norm = newCertName.trim().toLowerCase();
+    if (certsList.some((c) => c.name.trim().toLowerCase() === norm)) {
+      setCertError('This certification already exists.');
+      return;
+    }
+    const newCert = {
+      id: `cert-${Date.now()}`,
+      name: newCertName.trim(),
+      issuer: newCertIssuer.trim() || 'Accredited Issuer',
+      year: newCertYear.trim() || new Date().getFullYear().toString(),
+    };
+    const updated = [newCert, ...certsList];
+    setCertsList(updated);
+    updateProfile({ certifications: updated });
+    setNewCertName('');
+    setNewCertIssuer('');
+    setNewCertYear(new Date().getFullYear().toString());
+    setCertError(null);
+    setShowAddCert(false);
+  };
+
+  const handleRemoveCert = (id: string) => {
+    const updated = certsList.filter((c) => c.id !== id);
+    setCertsList(updated);
+    updateProfile({ certifications: updated });
+  };
+
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
     updateProfile({
@@ -106,102 +197,300 @@ export const LearnerProfileView: React.FC = () => {
     setTimeout(() => setSaveSuccess(false), 3000);
   };
 
-  // PDF Resume file upload handler
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  // Process single file (PDF, TXT, DOCX, MD)
+  const processUploadedFile = async (file: File) => {
     if (!file) return;
 
-    if (!file.name.endsWith('.pdf') && !file.type.includes('pdf')) {
-      setUploadError('Please select a valid PDF resume file.');
+    const lowerName = file.name.toLowerCase();
+    const isPdf = lowerName.endsWith('.pdf') || file.type.includes('pdf');
+    const isText = lowerName.endsWith('.txt') || lowerName.endsWith('.md') || lowerName.endsWith('.rtf') || file.type.startsWith('text/');
+    const isDoc = lowerName.endsWith('.docx') || lowerName.endsWith('.doc');
+
+    if (!isPdf && !isText && !isDoc) {
+      setUploadError('Supported resume formats: PDF, TXT, Markdown, or Word (.docx). You can also paste your resume text directly below.');
       return;
     }
 
     setUploading(true);
     setUploadError(null);
+    setUploadProgressText(`Reading ${file.name}...`);
+    setUploadedFileName(file.name);
 
     try {
-      // Read file as base64
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const base64Data = reader.result as string;
-        try {
-          const res = await api.parseResume({
-            base64Pdf: base64Data,
-            fileName: file.name,
-          });
-
-          setExtractedData(res.data);
-          setExtractedSource(res.source);
-          setExtractedModalOpen(true);
-        } catch (err: any) {
-          setUploadError(err.message || 'Failed to extract resume content');
-        } finally {
+      if (isText) {
+        // Direct plain text reading
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const textContent = (reader.result as string) || '';
+          setUploadProgressText('Extracting skills with AI...');
+          try {
+            const res = await api.parseResume({
+              rawText: textContent,
+              fileName: file.name,
+            });
+            setExtractedData(res.data);
+            setExtractedSource(res.source);
+            setExtractedModalOpen(true);
+          } catch (err: any) {
+            setUploadError(err.message || 'Failed to extract resume content');
+          } finally {
+            setUploading(false);
+          }
+        };
+        reader.onerror = () => {
+          setUploadError('Error reading text file.');
           setUploading(false);
-        }
-      };
-      reader.onerror = () => {
-        setUploadError('Error reading uploaded file.');
-        setUploading(false);
-      };
-      reader.readAsDataURL(file);
+        };
+        reader.readAsText(file);
+      } else {
+        // PDF or binary document
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const base64Data = (reader.result as string) || '';
+          setUploadProgressText('Extracting skills with AI...');
+          try {
+            const res = await api.parseResume({
+              base64Pdf: base64Data,
+              fileName: file.name,
+            });
+            setExtractedData(res.data);
+            setExtractedSource(res.source);
+            setExtractedModalOpen(true);
+          } catch (err: any) {
+            setUploadError(err.message || 'Failed to extract resume content. Tip: You can also copy your resume text and use the "Paste Resume Text" tab.');
+          } finally {
+            setUploading(false);
+          }
+        };
+        reader.onerror = () => {
+          setUploadError('Error reading uploaded file.');
+          setUploading(false);
+        };
+        reader.readAsDataURL(file);
+      }
     } catch (err: any) {
       setUploadError(err.message || 'Upload error');
+      setUploading(false);
+    } finally {
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      processUploadedFile(file);
+    }
+  };
+
+  const handleAnalyzePastedResume = async () => {
+    if (!pastedResumeText.trim() || pastedResumeText.trim().length < 20) {
+      setUploadError('Please paste at least a few sentences from your resume (skills, experience, or summary).');
+      return;
+    }
+
+    setUploading(true);
+    setUploadError(null);
+    setUploadProgressText('Analyzing pasted resume text with AI...');
+    setUploadedFileName('Pasted_Resume.txt');
+
+    try {
+      const res = await api.parseResume({
+        rawText: pastedResumeText.trim(),
+        fileName: 'Pasted_Resume.txt',
+      });
+      setExtractedData(res.data);
+      setExtractedSource(res.source);
+      setExtractedModalOpen(true);
+    } catch (err: any) {
+      setUploadError(err.message || 'Failed to analyze resume text.');
+    } finally {
       setUploading(false);
     }
   };
 
-  // Confirm extracted resume information
+  const handleLoadSampleResume = () => {
+    const sample = `Alex Rivera
+Senior AI Engineer & Full-Stack Developer
+alex.rivera@example.com | (555) 349-2041 | San Francisco, CA
+
+PROFESSIONAL SUMMARY
+Dynamic AI Engineer with 4+ years of hands-on experience designing, training, and deploying machine learning models, retrieval-augmented generation (RAG) pipelines, and cloud-native applications. Proficient in Python, PyTorch, Vector Databases, PostgreSQL, and React.
+
+TECHNICAL PROFICIENCIES
+- Core Languages: Python, SQL, TypeScript, JavaScript
+- AI & Machine Learning: PyTorch, Generative AI, LLMs, RAG, Vector Databases, Statistics, LangChain, Transformers, Model Deployment
+- Web & Cloud Engineering: React, FastAPI, Node.js, PostgreSQL, Docker, Redis, AWS, Git, CI/CD
+
+KEY PROJECTS
+- Enterprise Multimodal RAG Platform: Designed an end-to-end vector retrieval system using pgvector and Gemini 3.8. Reduced semantic retrieval latency by 42%.
+- Customer Churn Predictive Pipeline: Developed automated feature engineering and XGBoost ensembles with 92% ROC-AUC.
+- Real-Time Edge Analytics Engine: Built stream processing pipeline utilizing Redis and FastAPI microservices.
+
+CERTIFICATIONS
+- AWS Certified Machine Learning - Specialty (Amazon Web Services, 2025)
+- DeepLearning.AI Generative AI with LLMs (DeepLearning.AI, 2024)
+- Google Cloud Professional Data Engineer (Google Cloud, 2024)
+
+PROFESSIONAL EXPERIENCE
+Senior AI Engineer | Apex Digital Labs (2022 - Present)
+- Architected enterprise LLM tool-calling agents and structured generation pipelines.
+- Spearheaded containerized deployment of inference microservices using Docker on AWS Cloud.`;
+
+    setPastedResumeText(sample);
+    setResumeMode('paste');
+    setUploadError(null);
+  };
+
+  // Confirm extracted resume information & save immediately to profile
   const handleConfirmExtractedData = () => {
     if (!extractedData) return;
 
+    let updatedFullName = formData.fullName;
+    let updatedTitle = formData.title;
+    let updatedSummary = formData.careerGoals;
+
     // Update candidate basic info if available
     if (extractedData.fullName && extractedData.fullName !== 'Extracted Candidate') {
+      updatedFullName = extractedData.fullName;
+      updatedTitle = extractedData.title || formData.title;
+      updatedSummary = extractedData.summary || formData.careerGoals;
       setFormData((prev) => ({
         ...prev,
-        fullName: extractedData.fullName,
-        title: extractedData.title || prev.title,
-        careerGoals: extractedData.summary || prev.careerGoals,
+        fullName: updatedFullName,
+        title: updatedTitle,
+        careerGoals: updatedSummary,
       }));
     }
 
     // Append newly inferred skills labeled strictly as "isInferred: true"
-    if (extractedData.inferredSkills && Array.isArray(extractedData.inferredSkills)) {
-      const existingNames = new Set(skillsList.map((s) => s.name.toLowerCase()));
-      const newSkillsToAdd: SkillItem[] = [];
+    const existingNames = new Set(skillsList.map((s) => s.name.toLowerCase()));
+    const newSkillsToAdd: SkillItem[] = [];
 
+    if (extractedData.inferredSkills && Array.isArray(extractedData.inferredSkills)) {
       for (const raw of extractedData.inferredSkills) {
         if (!existingNames.has(raw.name.toLowerCase())) {
           newSkillsToAdd.push({
             id: `sk-inferred-${Date.now()}-${Math.random().toString(36).substring(7)}`,
             name: raw.name,
             category: (raw.category as any) || 'ai_ml',
-            currentLevel: (raw.inferredLevel as SkillLevel) || 'Beginner',
-            currentScore: raw.inferredLevel === 'Intermediate' ? 65 : 45,
+            currentLevel: (raw.inferredLevel as SkillLevel) || 'Intermediate',
+            currentScore: raw.inferredLevel === 'Advanced' ? 80 : raw.inferredLevel === 'Expert' ? 90 : 65,
             requiredLevel: 'Advanced',
             requiredScore: 85,
             evidenceSource: 'resume_inferred',
-            confidenceScore: raw.confidenceScore || 70,
+            confidenceScore: raw.confidenceScore != null ? Math.round(raw.confidenceScore <= 1 ? raw.confidenceScore * 100 : raw.confidenceScore) : 80,
             isInferred: true,
           });
         }
       }
-      setSkillsList((prev) => [...prev, ...newSkillsToAdd]);
     }
 
-    // Add projects if extracted
-    if (extractedData.projects && Array.isArray(extractedData.projects)) {
-      const newProjects = extractedData.projects.map((p: any, idx: number) => ({
-        id: `proj-ext-${Date.now()}-${idx}`,
-        title: p.title || 'Resume Project',
-        description: p.description || '',
-        technologies: p.technologies || [],
-      }));
-      setProjectsList((prev) => [...prev, ...newProjects]);
+    const updatedSkills = [...skillsList, ...newSkillsToAdd];
+    setSkillsList(updatedSkills);
+
+    // Deduplicate and merge projects without duplicates
+    const seenProjectTitles = new Set<string>();
+    const updatedProjects: typeof projectsList = [];
+
+    // 1. Fresh extracted projects from resume
+    if (extractedData.projects && Array.isArray(extractedData.projects) && extractedData.projects.length > 0) {
+      for (const p of extractedData.projects) {
+        const rawTitle = (p.title || '').trim();
+        const norm = rawTitle.toLowerCase();
+        if (norm && !seenProjectTitles.has(norm)) {
+          seenProjectTitles.add(norm);
+          updatedProjects.push({
+            id: `proj-ext-${Date.now()}-${Math.random().toString(36).substring(7)}`,
+            title: rawTitle,
+            description: p.description || 'Technical project extracted from uploaded document.',
+            technologies: Array.isArray(p.technologies) && p.technologies.length > 0 ? p.technologies : ['Python', 'SQL'],
+          });
+        }
+      }
     }
+
+    // 2. Existing projects that do not duplicate extracted projects
+    for (const p of projectsList) {
+      const rawTitle = (p.title || '').trim();
+      const norm = rawTitle.toLowerCase();
+      if (norm && !seenProjectTitles.has(norm)) {
+        seenProjectTitles.add(norm);
+        updatedProjects.push(p);
+      }
+    }
+    setProjectsList(updatedProjects);
+
+    // Deduplicate and merge certifications without duplicates
+    const seenCertNames = new Set<string>();
+    const updatedCerts: typeof certsList = [];
+
+    // 1. Fresh extracted certifications from resume
+    if (extractedData.certifications && Array.isArray(extractedData.certifications) && extractedData.certifications.length > 0) {
+      for (const c of extractedData.certifications) {
+        const rawName = (c.name || '').trim();
+        const norm = rawName.toLowerCase();
+        if (norm && !seenCertNames.has(norm)) {
+          seenCertNames.add(norm);
+          updatedCerts.push({
+            id: `cert-ext-${Date.now()}-${Math.random().toString(36).substring(7)}`,
+            name: rawName,
+            issuer: c.issuer || 'Accredited Issuer',
+            year: c.year ? String(c.year) : new Date().getFullYear().toString(),
+          });
+        }
+      }
+    }
+
+    // 2. Existing certifications that do not duplicate extracted ones
+    for (const c of certsList) {
+      const rawName = (c.name || '').trim();
+      const norm = rawName.toLowerCase();
+      if (norm && !seenCertNames.has(norm)) {
+        seenCertNames.add(norm);
+        updatedCerts.push(c);
+      }
+    }
+    setCertsList(updatedCerts);
+
+    // Add work experience
+    let updatedWork = [...expList];
+    if (extractedData.workExperience && Array.isArray(extractedData.workExperience) && extractedData.workExperience.length > 0) {
+      const newExp = extractedData.workExperience.map((w: any, idx: number) => ({
+        id: `exp-ext-${Date.now()}-${idx}`,
+        role: w.role || 'Software Engineer',
+        company: w.company || 'Technology Company',
+        duration: w.duration || '2023 - Present',
+        highlights: Array.isArray(w.highlights) ? w.highlights : ['Technical responsibilities and contributions.'],
+      }));
+      updatedWork = [...newExp, ...expList.slice(0, 1)];
+      setExpList(updatedWork);
+    }
+
+    const newResumeMeta = {
+      fileName: uploadedFileName || 'Candidate_Resume.pdf',
+      extractedAt: new Date().toISOString(),
+      summary: extractedData.summary || `Extracted profile with ${newSkillsToAdd.length} inferred skills, ${extractedData.projects?.length || 0} projects, and ${extractedData.certifications?.length || 0} certifications.`,
+    };
+
+    // Save directly to persistent profile context
+    updateProfile({
+      ...formData,
+      fullName: updatedFullName,
+      title: updatedTitle,
+      careerGoals: updatedSummary,
+      skills: updatedSkills,
+      projects: updatedProjects,
+      certifications: updatedCerts,
+      workExperience: updatedWork,
+      resumeMetadata: newResumeMeta,
+    });
 
     setExtractedModalOpen(false);
     setSaveSuccess(true);
-    setTimeout(() => setSaveSuccess(false), 3000);
+    setTimeout(() => setSaveSuccess(false), 4000);
   };
 
   return (
@@ -236,59 +525,190 @@ export const LearnerProfileView: React.FC = () => {
         </div>
       </div>
 
-      {/* PDF Resume Parser Section */}
-      <div className="bg-gradient-to-r from-blue-50/70 via-indigo-50/40 to-slate-50 border border-blue-200/80 rounded-2xl p-6 shadow-xs">
-        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-          <div className="space-y-1 max-w-xl">
+      {/* AI Resume Parser & Inferred Competencies Section */}
+      <div className="bg-gradient-to-r from-blue-50/80 via-indigo-50/50 to-slate-50 border border-blue-200/90 rounded-2xl p-6 shadow-xs space-y-4">
+        {/* Section Header */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-blue-600" />
               <h3 className="font-bold text-slate-900 text-sm">AI-Powered Resume Skill Extractor</h3>
-              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-blue-100 text-blue-800">
-                PDF Upload
+              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-100 text-blue-700">
+                Gemini 3.8
               </span>
             </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Upload your engineering resume (PDF). Gemini will extract technical skills, tools, and experiences into structured
-              inferred competencies for your review before saving.
+            <p className="text-xs text-slate-600">
+              Upload your resume or paste text to automatically extract verified skills, experiences, and role fit into your competency profile.
             </p>
-            {profile.resumeMetadata && (
-              <p className="text-[11px] text-slate-500 flex items-center gap-1.5 pt-1">
-                <FileText className="w-3.5 h-3.5 text-blue-600" />
-                <span>Last processed: <strong className="text-slate-700">{profile.resumeMetadata.fileName}</strong></span>
-              </p>
-            )}
           </div>
 
-          <div className="w-full md:w-auto shrink-0">
-            <label className="relative flex flex-col items-center justify-center px-6 py-4 border-2 border-dashed border-blue-300 hover:border-blue-500 bg-white rounded-xl cursor-pointer transition-colors shadow-xs group">
-              <div className="flex items-center gap-3">
+        </div>
+
+        {/* Tab Toggle: Upload File vs Paste Text */}
+        <div className="flex items-center gap-1 bg-slate-200/60 p-1 rounded-xl w-fit">
+          <button
+            type="button"
+            onClick={() => { setResumeMode('upload'); setUploadError(null); }}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+              resumeMode === 'upload'
+                ? 'bg-white text-blue-700 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <UploadCloud className="w-3.5 h-3.5" />
+            <span>Upload Document</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => { setResumeMode('paste'); setUploadError(null); }}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+              resumeMode === 'paste'
+                ? 'bg-white text-blue-700 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Paste Resume Text</span>
+          </button>
+        </div>
+
+        {/* Upload Mode */}
+        {resumeMode === 'upload' && (
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragging(false);
+              const file = e.dataTransfer.files?.[0];
+              if (file) processUploadedFile(file);
+            }}
+            className={`relative flex flex-col items-center justify-center p-6 border-2 border-dashed rounded-xl transition-all ${
+              isDragging
+                ? 'border-blue-600 bg-blue-100/40 scale-[1.005]'
+                : 'border-blue-300 hover:border-blue-500 bg-white/80'
+            }`}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf,application/pdf,.txt,text/plain,.docx,.doc,text/markdown,.md"
+              className="hidden"
+              id="resume-file-input"
+              disabled={uploading}
+              onChange={handleFileUpload}
+            />
+
+            <div className="flex flex-col items-center text-center space-y-2">
+              <div className="w-12 h-12 rounded-2xl bg-blue-100/70 text-blue-600 flex items-center justify-center shadow-2xs">
                 {uploading ? (
-                  <Loader2 className="w-6 h-6 text-blue-600 animate-spin" />
+                  <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
                 ) : (
-                  <UploadCloud className="w-6 h-6 text-blue-600 group-hover:scale-110 transition-transform" />
+                  <UploadCloud className="w-6 h-6" />
                 )}
-                <div className="text-left">
-                  <span className="text-xs font-bold text-slate-800 block">
-                    {uploading ? 'Extracting text & parsing skills...' : 'Upload PDF Resume'}
-                  </span>
-                  <span className="text-[10px] text-slate-400">PDF up to 25MB supported</span>
-                </div>
               </div>
-              <input
-                type="file"
-                accept=".pdf,application/pdf"
-                className="hidden"
-                disabled={uploading}
-                onChange={handleFileUpload}
-              />
-            </label>
-            {uploadError && (
-              <p className="text-xs text-rose-600 font-semibold mt-1 flex items-center gap-1">
-                <AlertCircle className="w-3.5 h-3.5" /> {uploadError}
+
+              <div>
+                <label
+                  htmlFor="resume-file-input"
+                  className="text-xs font-bold text-blue-700 hover:text-blue-800 cursor-pointer underline decoration-blue-300 underline-offset-2"
+                >
+                  {uploading ? uploadProgressText : 'Click to choose resume file'}
+                </label>
+                <span className="text-xs text-slate-600"> or drag and drop here</span>
+              </div>
+
+              <p className="text-[11px] text-slate-500">
+                Supports <strong>PDF (.pdf)</strong>, <strong>Word (.docx)</strong>, <strong>Text (.txt)</strong>, and <strong>Markdown (.md)</strong> up to 25MB
               </p>
+            </div>
+          </div>
+        )}
+
+        {/* Paste Text Mode */}
+        {resumeMode === 'paste' && (
+          <div className="space-y-3 bg-white p-4 rounded-xl border border-blue-200/70">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-slate-700">
+                Paste your resume, CV, or LinkedIn experience summary:
+              </label>
+              <span className="text-[11px] text-slate-400">
+                {pastedResumeText.length} characters
+              </span>
+            </div>
+
+            <textarea
+              rows={6}
+              value={pastedResumeText}
+              onChange={(e) => setPastedResumeText(e.target.value)}
+              placeholder="Paste raw resume text, education, technical skills, and job history here..."
+              className="w-full p-3 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none font-mono bg-slate-50/50"
+              disabled={uploading}
+            />
+
+            <div className="flex items-center justify-between pt-1">
+              <button
+                type="button"
+                onClick={handleLoadSampleResume}
+                className="text-xs text-blue-600 hover:text-blue-800 font-semibold cursor-pointer"
+              >
+                Insert sample text
+              </button>
+
+              <button
+                type="button"
+                disabled={uploading || !pastedResumeText.trim()}
+                onClick={handleAnalyzePastedResume}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                {uploading ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Analyzing...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Extract Skills with AI</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Upload Error Banner */}
+        {uploadError && (
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2.5 text-xs text-rose-700 animate-in fade-in">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-semibold">{uploadError}</p>
+              <p className="text-[11px] text-rose-600">
+                Tip: You can switch to the <strong>Paste Resume Text</strong> tab above or click <strong>Try Sample Resume</strong> to test parsing.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Existing Resume Metadata Banner */}
+        {profile.resumeMetadata && !uploading && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-blue-100 text-[11px] text-slate-500">
+            <div className="flex items-center gap-1.5">
+              <FileCheck className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Active Resume: <strong className="text-slate-800">{profile.resumeMetadata.fileName}</strong></span>
+              <span className="text-slate-400">•</span>
+              <span>Processed {new Date(profile.resumeMetadata.extractedAt).toLocaleDateString()}</span>
+            </div>
+            {profile.resumeMetadata.summary && (
+              <span className="text-slate-600 truncate max-w-md italic">
+                "{profile.resumeMetadata.summary}"
+              </span>
             )}
           </div>
-        </div>
+        )}
       </div>
 
       {/* Main Profile Form */}
@@ -569,44 +989,296 @@ export const LearnerProfileView: React.FC = () => {
 
         {/* Card: Projects & Certifications */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {/* Box 1: Projects */}
           <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-3">
-            <h3 className="font-bold text-slate-900 text-sm flex items-center justify-between border-b border-slate-100 pb-3">
-              <span>Projects ({projectsList.length})</span>
-            </h3>
-            <div className="space-y-3">
-              {projectsList.map((p) => (
-                <div key={p.id} className="p-3 rounded-xl border border-slate-100 bg-slate-50/50 space-y-1">
-                  <h4 className="font-bold text-xs text-slate-800">{p.title}</h4>
-                  <p className="text-[11px] text-slate-500 leading-relaxed">{p.description}</p>
-                  <div className="flex flex-wrap gap-1 mt-1">
-                    {p.technologies.map((t) => (
-                      <span key={t} className="text-[10px] bg-white border border-slate-200 px-1.5 py-0.5 rounded text-slate-600">
-                        {t}
+            {(() => {
+              const dedupedProjects = projectsList.filter(
+                (p, idx, self) =>
+                  idx === self.findIndex((t) => t.title.trim().toLowerCase() === p.title.trim().toLowerCase())
+              );
+
+              return (
+                <>
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                    <div className="flex items-center gap-2">
+                      <FolderGit2 className="w-4 h-4 text-blue-600" />
+                      <h3 className="font-bold text-slate-900 text-sm">Projects</h3>
+                      <span className="text-[10px] font-bold bg-blue-50 text-blue-700 px-2 py-0.5 rounded-full border border-blue-200/60">
+                        {dedupedProjects.length}
                       </span>
-                    ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddProject(!showAddProject);
+                        setProjectError(null);
+                      }}
+                      className="px-2.5 py-1 text-xs font-semibold text-blue-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{showAddProject ? 'Cancel' : 'Add Project'}</span>
+                    </button>
                   </div>
-                </div>
-              ))}
-            </div>
+
+                  {/* Add Project Form */}
+                  {showAddProject && (
+                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Project Title</label>
+                        <input
+                          type="text"
+                          value={newProjectTitle}
+                          onChange={(e) => setNewProjectTitle(e.target.value)}
+                          placeholder="e.g. Distributed Vector Retrieval Pipeline"
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Description</label>
+                        <textarea
+                          rows={2}
+                          value={newProjectDesc}
+                          onChange={(e) => setNewProjectDesc(e.target.value)}
+                          placeholder="Short summary of architecture, impact, or outcomes..."
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                          Technologies (comma-separated)
+                        </label>
+                        <input
+                          type="text"
+                          value={newProjectTech}
+                          onChange={(e) => setNewProjectTech(e.target.value)}
+                          placeholder="Python, PyTorch, Docker, PostgreSQL"
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500"
+                        />
+                      </div>
+
+                      {projectError && <p className="text-[11px] text-rose-600 font-semibold">{projectError}</p>}
+
+                      <div className="flex justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setShowAddProject(false)}
+                          className="px-2.5 py-1 rounded-lg text-slate-500 hover:bg-slate-200"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleAddProject}
+                          className="px-3 py-1 bg-blue-600 text-white rounded-lg font-semibold hover:bg-blue-700"
+                        >
+                          Save Project
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Projects List */}
+                  {dedupedProjects.length === 0 ? (
+                    <div className="p-6 rounded-xl border border-dashed border-slate-200 text-center space-y-1.5 bg-slate-50/40">
+                      <FolderGit2 className="w-7 h-7 text-slate-300 mx-auto" />
+                      <p className="text-xs font-bold text-slate-700">No projects listed</p>
+                      <p className="text-[11px] text-slate-500 max-w-xs mx-auto">
+                        Upload your resume or PDF above to automatically display your extracted engineering projects here without duplicates.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {dedupedProjects.map((p) => {
+                        const isExtracted = p.id.includes('ext');
+                        return (
+                          <div
+                            key={p.id}
+                            className="p-3.5 rounded-xl border border-slate-200/80 bg-slate-50/50 hover:bg-slate-50 transition-colors space-y-1.5 relative group"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <h4 className="font-bold text-xs text-slate-900">{p.title}</h4>
+                                {isExtracted && (
+                                  <span className="text-[9px] font-bold text-blue-700 bg-blue-100/70 border border-blue-200 px-1.5 py-0.2 rounded-md">
+                                    From Resume
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveProject(p.id)}
+                                title="Remove project"
+                                className="text-slate-400 hover:text-rose-600 transition-colors p-1 rounded cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <p className="text-[11px] text-slate-600 leading-relaxed">{p.description}</p>
+
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {p.technologies.map((t) => (
+                                <span
+                                  key={t}
+                                  className="text-[10px] font-medium bg-white border border-slate-200 px-2 py-0.5 rounded-md text-slate-700"
+                                >
+                                  {t}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
 
+          {/* Box 2: Certifications */}
           <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-3">
-            <h3 className="font-bold text-slate-900 text-sm flex items-center justify-between border-b border-slate-100 pb-3">
-              <span>Certifications ({certsList.length})</span>
-            </h3>
-            <div className="space-y-2.5">
-              {certsList.map((c) => (
-                <div key={c.id} className="p-3 rounded-xl border border-slate-100 bg-slate-50/50 flex items-center justify-between">
-                  <div>
-                    <h4 className="font-bold text-xs text-slate-800">{c.name}</h4>
-                    <span className="text-[11px] text-slate-400">{c.issuer}</span>
+            {(() => {
+              const dedupedCerts = certsList.filter(
+                (c, idx, self) =>
+                  idx === self.findIndex((t) => t.name.trim().toLowerCase() === c.name.trim().toLowerCase())
+              );
+
+              return (
+                <>
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                    <div className="flex items-center gap-2">
+                      <Award className="w-4 h-4 text-amber-600" />
+                      <h3 className="font-bold text-slate-900 text-sm">Certifications</h3>
+                      <span className="text-[10px] font-bold bg-amber-50 text-amber-700 px-2 py-0.5 rounded-full border border-amber-200/60">
+                        {dedupedCerts.length}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddCert(!showAddCert);
+                        setCertError(null);
+                      }}
+                      className="px-2.5 py-1 text-xs font-semibold text-amber-700 hover:text-amber-800 hover:bg-amber-50 rounded-lg transition-colors flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{showAddCert ? 'Cancel' : 'Add Certification'}</span>
+                    </button>
                   </div>
-                  <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded">
-                    {c.year}
-                  </span>
-                </div>
-              ))}
-            </div>
+
+                  {/* Add Cert Form */}
+                  {showAddCert && (
+                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                          Certification Name
+                        </label>
+                        <input
+                          type="text"
+                          value={newCertName}
+                          onChange={(e) => setNewCertName(e.target.value)}
+                          placeholder="e.g. AWS Certified Machine Learning - Specialty"
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500"
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Issuer</label>
+                          <input
+                            type="text"
+                            value={newCertIssuer}
+                            onChange={(e) => setNewCertIssuer(e.target.value)}
+                            placeholder="Amazon Web Services"
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Year</label>
+                          <input
+                            type="text"
+                            value={newCertYear}
+                            onChange={(e) => setNewCertYear(e.target.value)}
+                            placeholder="2025"
+                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500"
+                          />
+                        </div>
+                      </div>
+
+                      {certError && <p className="text-[11px] text-rose-600 font-semibold">{certError}</p>}
+
+                      <div className="flex justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setShowAddCert(false)}
+                          className="px-2.5 py-1 rounded-lg text-slate-500 hover:bg-slate-200"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleAddCert}
+                          className="px-3 py-1 bg-amber-600 text-white rounded-lg font-semibold hover:bg-amber-700"
+                        >
+                          Save Certification
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Certifications List */}
+                  {dedupedCerts.length === 0 ? (
+                    <div className="p-6 rounded-xl border border-dashed border-slate-200 text-center space-y-1.5 bg-slate-50/40">
+                      <Award className="w-7 h-7 text-slate-300 mx-auto" />
+                      <p className="text-xs font-bold text-slate-700">No certifications listed</p>
+                      <p className="text-[11px] text-slate-500 max-w-xs mx-auto">
+                        Upload your resume or PDF above to automatically display your extracted credentials here without duplicates.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {dedupedCerts.map((c) => {
+                        const isExtracted = c.id.includes('ext');
+                        return (
+                          <div
+                            key={c.id}
+                            className="p-3 rounded-xl border border-slate-200/80 bg-slate-50/50 hover:bg-slate-50 flex items-center justify-between transition-colors gap-3"
+                          >
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <h4 className="font-bold text-xs text-slate-900 truncate">{c.name}</h4>
+                                {isExtracted && (
+                                  <span className="text-[9px] font-bold text-amber-700 bg-amber-100/70 border border-amber-200 px-1.5 py-0.2 rounded-md">
+                                    From Resume
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[11px] text-slate-500 block">{c.issuer}</span>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-lg">
+                                {c.year}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveCert(c.id)}
+                                title="Remove certification"
+                                className="text-slate-400 hover:text-rose-600 transition-colors p-1 rounded cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
         </div>
       </form>
@@ -629,9 +1301,7 @@ export const LearnerProfileView: React.FC = () => {
               <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-amber-900 flex items-start gap-2">
                 <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <p className="text-[11px]">
-                  <strong>Verification Notice:</strong> All resume-derived skills below will be tagged as{' '}
-                  <span className="font-bold underline">"Inferred"</span> until you confirm them or prove mastery through an
-                  assessment.
+                  <strong>De-duplication Notice:</strong> Any projects or certifications that match existing items in your profile will be merged seamlessly without keeping duplicates.
                 </p>
               </div>
 
@@ -644,6 +1314,57 @@ export const LearnerProfileView: React.FC = () => {
                 </div>
               )}
 
+              {/* Extracted Projects in Modal */}
+              {extractedData.projects && extractedData.projects.length > 0 && (
+                <div>
+                  <h4 className="font-bold text-slate-800 mb-1.5 flex items-center gap-1.5">
+                    <FolderGit2 className="w-3.5 h-3.5 text-blue-600" />
+                    <span>Extracted Projects ({extractedData.projects.length})</span>
+                  </h4>
+                  <div className="space-y-2">
+                    {extractedData.projects.map((p: any, idx: number) => (
+                      <div key={idx} className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 space-y-1">
+                        <div className="font-bold text-slate-800">{p.title}</div>
+                        {p.description && <p className="text-[11px] text-slate-600">{p.description}</p>}
+                        {p.technologies && (
+                          <div className="flex flex-wrap gap-1">
+                            {p.technologies.map((t: string) => (
+                              <span key={t} className="text-[9px] bg-white border border-slate-200 px-1.5 py-0.5 rounded text-slate-600">
+                                {t}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Extracted Certifications in Modal */}
+              {extractedData.certifications && extractedData.certifications.length > 0 && (
+                <div>
+                  <h4 className="font-bold text-slate-800 mb-1.5 flex items-center gap-1.5">
+                    <Award className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Extracted Certifications ({extractedData.certifications.length})</span>
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {extractedData.certifications.map((c: any, idx: number) => (
+                      <div key={idx} className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between">
+                        <div>
+                          <div className="font-bold text-slate-800">{c.name}</div>
+                          <span className="text-[10px] text-slate-500">{c.issuer}</span>
+                        </div>
+                        <span className="text-[10px] font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                          {c.year}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Extracted Skills */}
               <div>
                 <h4 className="font-bold text-slate-800 mb-1.5">
                   Extracted Skills ({extractedData.inferredSkills?.length || 0})
@@ -656,7 +1377,7 @@ export const LearnerProfileView: React.FC = () => {
                         <span className="text-[10px] text-slate-500">Inferred: {s.inferredLevel}</span>
                       </div>
                       <span className="text-[10px] font-semibold text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded">
-                        {s.confidenceScore}% conf.
+                        {s.confidenceScore != null ? Math.round(s.confidenceScore <= 1 ? s.confidenceScore * 100 : s.confidenceScore) : 80}% conf.
                       </span>
                     </div>
                   ))}
@@ -668,17 +1389,17 @@ export const LearnerProfileView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setExtractedModalOpen(false)}
-                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl"
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleConfirmExtractedData}
-                className="px-5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs flex items-center gap-1.5"
+                className="px-5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>Confirm & Import Extracted Skills</span>
+                <span>Confirm & Import to Profile</span>
               </button>
             </div>
           </div>

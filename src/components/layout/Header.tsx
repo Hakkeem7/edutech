@@ -3,9 +3,7 @@ import {
   Bell,
   Briefcase,
   ChevronDown,
-  RotateCcw,
   Sparkles,
-  Zap,
   CheckCircle2,
   AlertCircle,
   ExternalLink,
@@ -19,8 +17,6 @@ export const Header: React.FC = () => {
     setActiveTargetRole,
     targetRoles,
     setActiveTab,
-    resetToDemoData,
-    health,
     adaptiveInsights,
     acceptAdaptiveInsight,
   } = useLearner();
@@ -105,39 +101,8 @@ export const Header: React.FC = () => {
         </div>
       </div>
 
-      {/* Right Controls: AI Engine Status, Notifications, Demo Reset, Profile */}
+      {/* Right Controls: Notifications, Profile */}
       <div className="flex items-center gap-3">
-        {/* AI Engine Status Pill */}
-        <div
-          title={
-            health?.geminiConfigured
-              ? 'Connected to Google Gemini 3.8 Flash via Official SDK'
-              : 'Running in Local Deterministic Fallback Mode'
-          }
-          className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
-            health?.geminiConfigured
-              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-              : 'bg-amber-50 text-amber-800 border-amber-200'
-          }`}
-        >
-          <Zap className={`w-3.5 h-3.5 ${health?.geminiConfigured ? 'text-emerald-600' : 'text-amber-600'}`} />
-          <span>{health?.geminiConfigured ? 'Gemini 3.8 Active' : 'Demo Fallback Mode'}</span>
-        </div>
-
-        {/* Demo Mode Reset Button */}
-        <button
-          onClick={() => {
-            if (confirm('Reset SkillForge AI to initial demo state for Alex Kumar?')) {
-              resetToDemoData();
-            }
-          }}
-          title="Reset to Initial Alex Kumar Demo Data"
-          className="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors text-xs flex items-center gap-1"
-        >
-          <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
-          <span className="hidden md:inline font-medium">Reset Demo</span>
-        </button>
-
         {/* Notifications / Adaptive Updates */}
         <div className="relative">
           <button
